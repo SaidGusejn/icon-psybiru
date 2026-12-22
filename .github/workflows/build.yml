@@ -27,7 +27,7 @@ jobs:
         run: |
           cat > generate.py <<'PY'
           import pathlib, re, shutil, sys, zipfile
-          from xml.sax.saxutils import quoteattr
+          from xml.sax.saxutils import escape, quoteattr
           import xml.etree.ElementTree as ET
 
           PKG = "ginlemon.iconpackstudio.exported"
@@ -38,6 +38,32 @@ jobs:
                   if "icons.txt" in zipfile.ZipFile(p).namelist()]
           if len(zips) != 1:
               sys.exit(f"В корне нужен ровно один ZIP с icons.txt, найдено: {len(zips)}")
+
+          prompt = pathlib.Path("промт.txt")
+          if prompt.is_file():
+              settings = prompt.read_text(encoding="utf-8-sig")
+          else:
+              with zipfile.ZipFile(zips[0]) as z:
+                  settings = z.read("промт.txt").decode("utf-8-sig") if "промт.txt" in z.namelist() else ""
+
+          def setting(key, default):
+              found = re.findall(rf"^{key}:(.*)$", settings, re.M)
+              return (found[-1].strip() if found else "") or default
+
+          APP_NAME = setting("Название", APP_NAME)
+          OLD_PKG, PKG = PKG, setting("Пакет", PKG)
+          reserved = set("""abstract assert boolean break byte case catch char class const continue default do
+          double else enum extends false final finally float for goto if implements import instanceof int
+          interface long native new null package private protected public return short static strictfp super
+          switch synchronized this throw throws transient true try void volatile while""".split())
+          parts = PKG.split(".")
+          if len(parts) < 2 or any(not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", p) or p in reserved for p in parts):
+              sys.exit(f"Неверный пакет: {PKG} (пример: com.said.icons)")
+          res_name = escape(APP_NAME.replace("\\", "\\\\").replace('"', '\\"').replace("'", "\\'"))
+          if res_name.startswith(("@", "?")):
+              res_name = "\\" + res_name
+          pathlib.Path("app_name.txt").write_text(APP_NAME, encoding="utf-8")
+          print(f"Название: {APP_NAME}, пакет: {PKG}")
 
           root = pathlib.Path("project")
           shutil.rmtree(root, ignore_errors=True)
@@ -81,6 +107,8 @@ jobs:
               drawable = file.removesuffix(".png")
               if drawable not in icons:
                   sys.exit(f"Нет файла {file}")
+              if comp.startswith(OLD_PKG + "/"):
+                  comp = f"{PKG}/{PKG}.MainActivity"
               if not comp.startswith(":"):
                   comp = "ComponentInfo{%s}" % comp
               entries.append(f'<item component={quoteattr(comp)} drawable="{drawable}"/>')
@@ -94,7 +122,7 @@ jobs:
 
           array = "".join(f"<item>{i}</item>\n" for i in icons if i != "ic_launcher")
           write(main / "res/values/strings.xml",
-                f'{head}<string name="app_name">{APP_NAME}</string>\n'
+                f'{head}<string name="app_name">{res_name}</string>\n'
                 f'<string-array name="icon_pack">\n{array}</string-array>\n</resources>\n')
 
           filters = """<intent-filter>
@@ -345,14 +373,14 @@ jobs:
       - name: Check APK
         run: |
           test -s project/app/build/outputs/apk/debug/app-debug.apk
-          cp project/app/build/outputs/apk/debug/app-debug.apk Exported-Icon-Pack.apk
+          cp project/app/build/outputs/apk/debug/app-debug.apk IconPack.apk
 
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "v1.0.${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}" Exported-Icon-Pack.apk \
-            --title "Exported Icon Pack 1.0 (build ${GITHUB_RUN_NUMBER})" \
-            --notes "APK: Exported-Icon-Pack.apk" \
+          gh release create "v1.0.${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}" IconPack.apk \
+            --title "$(cat app_name.txt) 1.0 (build ${GITHUB_RUN_NUMBER})" \
+            --notes "APK: IconPack.apk" \
             --target "$GITHUB_SHA"
           
